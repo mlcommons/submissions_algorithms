@@ -32,7 +32,8 @@ flags.DEFINE_boolean(
 )
 FLAGS = flags.FLAGS
 
-# These are the old budgets, used in the first iteration of the competition.
+# Legacy runtime budgets and self-tuning factor. Both only apply to targets files
+# without `max_allowed_runtime_sec`.
 MAX_BUDGETS = {
   'criteo1tb': 7703,
   'fastmri': 8859,
@@ -43,21 +44,38 @@ MAX_BUDGETS = {
   'ogbg': 18_477,
   'wmt': 48_151,
 }
+LEGACY_SELF_TUNING_RUNTIME_FACTOR = 3
 
 
-def replace_inf(row):
+def max_runtime_sec(config, workload_name, self_tuning_ruleset):
+  """Get the maximum runtime budget of a base workload in seconds.
+
+  Args:
+      config (WorkloadConfig): The version-specific scoring config.
+      workload_name (str): Name of the base workload.
+      self_tuning_ruleset (bool): Whether the self-tuning ruleset is scored.
+
+  Returns:
+      float: The maximum runtime budget.
+  """
+  if config.workloads[workload_name].max_allowed_runtime_sec is not None:
+    return config.max_runtime_sec(workload_name, self_tuning_ruleset)
+  factor = LEGACY_SELF_TUNING_RUNTIME_FACTOR if self_tuning_ruleset else 1
+  return factor * MAX_BUDGETS[workload_name]
+
+
+def replace_inf(row, config, self_tuning_ruleset):
   """Replace ifs with maximum runtime budget (+1 second).
 
   Args:
       row (pd.Series): The original row.
+      config (WorkloadConfig): The version-specific scoring config.
+      self_tuning_ruleset (bool): Whether the self-tuning ruleset is scored.
 
   Returns:
       pd.Series: The row with infs replaced.
   """
-  workload_name = row.name
-  # Factor of 3 for self-tuning ruleset
-  factor = 3 if FLAGS.self_tuning_ruleset else 1
-  max_runtime_workload = factor * MAX_BUDGETS[workload_name]
+  max_runtime_workload = max_runtime_sec(config, row.name, self_tuning_ruleset)
   row.replace(np.inf, max_runtime_workload + 1, inplace=True)
   return row
 
@@ -95,7 +113,9 @@ def compute_speedup():
   ]
 
   # Replace infs with maximum runtime budget (+1 second)
-  merged_results = merged_results.apply(replace_inf, axis=1)
+  merged_results = merged_results.apply(
+    replace_inf, axis=1, args=(config, FLAGS.self_tuning_ruleset)
+  )
 
   # Compute speedup
   merged_results['speedup'] = (
